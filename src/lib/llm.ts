@@ -5,7 +5,7 @@ import { mockModel } from "./mock";
 import { SYSTEM_PROMPT, userMessage } from "./prompt";
 import { ModelOutputSchema, type ApiErrorCode, type ModelOutput } from "./schema";
 
-export const MODEL = process.env.ANTHROPIC_MODEL || "claude-opus-5-5";
+export const MODEL = process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5";
 
 /** Ошибка с кодом, который понимает клиент. */
 export class SummarizeError extends Error {
