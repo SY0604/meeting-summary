@@ -1,36 +1,91 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Итог — резюме и задачи из расшифровки встречи
 
-## Getting Started
+Веб-приложение: вставляете текст встречи и получаете краткое резюме и список задач. Ответственный и срок указываются, только если их назвали на встрече. У каждой задачи есть дословная цитата, и при наведении приложение подсвечивает её в расшифровке. Так результат легко проверить и понятно, что модель ничего не выдумала.
 
-First, run the development server:
+**Демо:** _ссылка появится после деплоя на Vercel_
+
+![Экран с результатом](docs/screenshot.png)
+
+## Запуск
+
+Нужен Node.js 20.9 или новее.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+cp .env.example .env.local   # и впишите ANTHROPIC_API_KEY
+npm run dev                   # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Без ключа можно посмотреть интерфейс в демо-режиме: `MOCK_LLM=1 npm run dev` (заготовленные ответы) или `MOCK_LLM=error npm run dev` (экран ошибки).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Переменная | Обязательна | Что делает |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | да | Ключ Claude API. Используется только на сервере. |
+| `ANTHROPIC_MODEL` | нет | Модель Claude, по умолчанию `claude-opus-5-5`. |
+| `MOCK_LLM` | нет | `1` — демо-ответы без API, `error` — имитация сбоя. |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Другие команды:
 
-## Learn More
+```bash
+npm test            # юнит-тесты (Vitest)
+npm run typecheck   # проверка типов
+npm run lint
+npm run smoke       # проверка на живой модели, нужен запущенный сервер с ключом
+```
 
-To learn more about Next.js, take a look at the following resources:
+### Деплой на Vercel
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+1. Импортируйте репозиторий в Vercel (фреймворк определится сам).
+2. В Settings → Environment Variables добавьте `ANTHROPIC_API_KEY`.
+3. Deploy. Каждый push в `main` выкатывается автоматически.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Как это устроено
 
-## Deploy on Vercel
+```
+Браузер (React)                  Сервер (Next.js Route Handler)             Claude API
+───────────────                  ──────────────────────────────             ──────────
+проверка: не пусто, ≤ 60 000  →  POST /api/summarize
+индикатор загрузки, «Отменить»   1. Zod проверяет ввод ещё раз
+                                 2. вызов модели со строгой JSON-схемой  →  claude-opus-5-5
+                                 3. Zod проверяет ответ модели           ←
+                                 4. постобработка: цитаты и имена
+резюме + задачи + подсветка   ←  { summary, tasks[] } или { error: { code, message } }
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- `src/app/api/summarize/route.ts` — единственная точка входа на сервер. Проверяет ввод, вызывает модель, переводит любые сбои в понятный код ошибки.
+- `src/lib/llm.ts` — вызов Claude и разбор ошибок API (таймаут, лимит запросов, неверный ключ, отказ модели).
+- `src/lib/prompt.ts` — системный промпт с правилами и разбором примера из задания.
+- `src/lib/schema.ts` — Zod-схемы запроса и ответа. По ним же строится JSON-схема для модели.
+- `src/lib/postprocess.ts` — страховка от выдумок: если цитаты нет в тексте, она не показывается; если имени ответственного нет в тексте, оно убирается.
+- `src/lib/quote.ts`, `src/lib/transcript.ts` — поиск цитаты в тексте и разбор расшифровки на реплики для подсветки.
+- `src/components/` — интерфейс: панель расшифровки, панель итога и помощник Маркер.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Технические решения
+
+**Next.js (App Router) + TypeScript.** Фронтенд и сервер в одном проекте. Модель вызывается из серверного Route Handler, поэтому ключ API никогда не попадает в браузер. Один деплой, CORS настраивать не нужно.
+
+**Claude со строгим JSON.** Используется structured output: модель обязана вернуть JSON по схеме `{ summary, tasks: [{ title, owner, due, quote }] }`. Поля `owner` и `due` допускают `null`, и в промпте прямо сказано, что `null` лучше догадки. Пример из задания разобран в промпте: «пятница» — дата выпуска версии, а не срок задач Ани и Бориса.
+
+**Цитата у каждой задачи.** Модель возвращает дословный фрагмент, из которого взяла задачу. Сервер проверяет, что этот фрагмент действительно есть в тексте (с поправкой на кавычки, регистр, «ё» и пробелы), а интерфейс подсвечивает его в расшифровке. Пользователь сам видит, откуда взялась каждая задача.
+
+**Двойная проверка.** Пустой текст отсекается в браузере, и запрос не уходит. Сервер проверяет ввод ещё раз, потому что клиенту доверять нельзя. Ответ модели проверяется Zod: если формат неожиданный, показываем ошибку, а не сломанный экран.
+
+**Понятные ошибки.** Каждый сбой (нет сети, таймаут, лимит запросов, невнятный ответ модели, нет ключа) имеет свой код и свой текст на экране. Текст встречи остаётся в поле, повтор одной кнопкой. Черновик сохраняется в localStorage и переживает перезагрузку страницы.
+
+**Без базы данных и авторизации.** Задание их не требует, а лишние части только усложняют проект.
+
+## Ограничения
+
+- Длина текста ограничена 60 000 символами (примерно два часа разговора). Длиннее нужно разбивать на части.
+- Ответ приходит целиком, без потоковой выдачи. На длинных встречах ожидание может занять 15–30 секунд.
+- Подсветка находит цитату, только если модель процитировала текст дословно. Если нет, задача показывается без цитаты, и Маркер об этом говорит.
+- Нет защиты от злоупотреблений (rate limit по IP): публичный адрес может израсходовать квоту ключа.
+- Ответственный определяется по имени в тексте. Если на встрече два человека с одним именем, приложение их не различит.
+
+## Что улучшил бы дальше
+
+- Потоковая выдача: показывать резюме и задачи по мере генерации.
+- Ограничение частоты запросов по IP (например, Upstash Redis) и кэш одинаковых запросов.
+- Загрузка файлов расшифровки (.txt, .vtt, .docx) и разбор таймкодов.
+- Экспорт задач в Trello, Jira или Notion и редактирование задач прямо в итоге.
+- Набор эталонных расшифровок для автоматической оценки качества промпта при каждом изменении.
